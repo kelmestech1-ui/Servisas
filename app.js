@@ -42,7 +42,7 @@ const obDel = id => run('outbox', 'readwrite', s => s.delete(id));
 
 /* ---------- Būsena ---------- */
 const homeView = role => (role === 'manager' ? 'dash' : role === 'warranty' ? 'wlist' : role === 'driver' ? 'new' : 'list');
-const S = { ph: [], auth: null, data: null, view: 'login', cur: null, pending: [], syncing: false, err: '', q: '', filter: '', tmpmap: {} };
+const S = { ph: [], auth: null, data: null, view: 'login', cur: null, pending: [], syncing: false, err: '', q: '', filter: '', tmpmap: {}, pinBuf: '' };
 
 /* ---------- Pagalbinės ---------- */
 function sc(st) {
@@ -54,6 +54,32 @@ function sc(st) {
   return 'q';
 }
 const chip = st => '<span class="chip c-' + sc(st) + '">' + esc(st) + '</span>';
+
+/* Meniu piktogramos (linijinės, spalva – iš teksto) */
+const svg = p => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + p + '</svg>';
+const IC = {
+  list: svg('<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>'),
+  plus: svg('<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>'),
+  dash: svg('<path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15z"/>'),
+  shield: svg('<path d="M12 3l8 3v6c0 4.6-3.4 8-8 9-4.6-1-8-4.4-8-9V6z"/><path d="m9 12 2 2 4-4"/>'),
+  send: svg('<path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.5a4.25 4.25 0 0 1-.5 8.5"/><path d="M12 12v8M9 15l3-3 3 3"/>'),
+  truck: svg('<path d="M3 6h11v10H3zM14 10h4l3 3v3h-7"/><circle cx="7" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/>'),
+  hist: svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>')
+};
+const ROLE_NAMES = { intake: 'priėmėjas', manager: 'vadovas', mechanic: 'meistras', warranty: 'garantijos', driver: 'vairuotojas' };
+
+function viewTitle() {
+  const r = S.auth && S.auth.role, v = S.view;
+  if (v === 'dash') return 'Suvestinė';
+  if (v === 'list') return r === 'driver' ? 'Mano paėmimai' : 'Sąrašas';
+  if (v === 'detail') return r === 'warranty' ? 'Pretenzija' : 'Kortelė';
+  if (v === 'new') return r === 'driver' ? 'Technikos paėmimas' : 'Naujas priėmimas';
+  if (v === 'queue') return 'Siuntimas';
+  if (v === 'wlist') return r === 'warranty' ? 'Pretenzijos' : 'Garantijos';
+  if (v === 'wview') return 'Pretenzija';
+  if (v === 'wnew') return 'Nauja pretenzija';
+  return CFG.TITLE || 'Servisas';
+}
 
 function say(t, cls) {
   const m = $('#msg');
@@ -112,11 +138,11 @@ async function refreshData() {
 /* ---------- Prisijungimas ---------- */
 async function login(pin) {
   pin = String(pin || '').trim();
-  if (!pin) return;
+  if (!pin) { say('Įveskite PIN kodą.', 'err'); return; }
   say('Jungiamasi...');
   try {
     const j = await post({ pin, action: 'bootstrap' });
-    if (!j.ok) { say(j.error || 'Klaida', 'err'); return; }
+    if (!j.ok) { say(j.error || 'Klaida', 'err'); pinReset(); return; }
     j.ts = Date.now();
     S.auth = { pin, role: j.role };
     S.data = j;
@@ -133,6 +159,7 @@ async function login(pin) {
       S.auth = cached; S.data = data; say(''); go(homeView(cached.role)); loadPending();
     } else {
       say(e.net ? 'Nėra ryšio. Pirmą kartą prisijungti reikia interneto. (' + e.message + ')' : e.message, 'err');
+      pinReset();
     }
   }
 }
@@ -156,17 +183,24 @@ function go(view, cur) {
 }
 
 function paintHeader() {
+  document.body.classList.toggle('is-login', !S.auth);
+  if (S.auth) {
+    $('#title').textContent = viewTitle();
+    const me = S.data && S.data.me;
+    $('#hsub').textContent = (me ? me + ' · ' : '') + (ROLE_NAMES[S.auth.role] || '');
+  }
   const online = navigator.onLine;
   const n = S.pending.filter(o => !o.failed).length;
   const f = S.pending.filter(o => o.failed).length;
-  let dot = online ? '' : ' off';
-  let txt = online ? 'Prisijungta' : 'Be interneto';
-  if (S.err || f) { dot = ' err'; }
-  let h = '<span class="dot' + dot + '"></span>' + txt;
-  if (S.syncing) h += '<br>Siunčiama...';
-  else if (n) h += '<br>Neišsiųsta: ' + n;
-  else if (f) h += '<br>Klaidų: ' + f;
-  $('#badge').innerHTML = S.auth ? h : '';
+  let cls = '', txt = 'Prisijungta';
+  if (!online) { cls = 'off'; txt = 'Be interneto'; }
+  if (S.syncing) { cls = 'busy'; txt = 'Siunčiama...'; }
+  else if (n) { cls = online ? 'busy' : 'off'; txt = 'Neišsiųsta: ' + n; }
+  if (f) { cls = 'err'; if (!S.syncing) txt = 'Klaidų: ' + f; }
+  else if (S.err && online) { cls = 'err'; if (!S.syncing && !n) txt = 'Ryšio klaida'; }
+  const b = $('#badge');
+  b.className = 'badge' + (cls ? ' ' + cls : '');
+  b.innerHTML = S.auth ? '<span class="dot"></span>' + esc(txt) : '';
 }
 
 function paintNav() {
@@ -174,21 +208,23 @@ function paintNav() {
   if (!S.auth) { nav.className = 'hidden'; return; }
   nav.className = '';
   const n = S.pending.length;
-  const b = (v, label, extra) => '<button data-act="nav" data-v="' + v + '" class="' + (S.view === v || (v === 'list' && S.view === 'detail') ? 'on' : '') + '">' + label + (extra || '') + '</button>';
+  const q = n ? '<span class="n">' + n + '</span>' : '';
+  const btn = (v, label, icon, on, extra) => '<button data-act="nav" data-v="' + v + '" class="' + (on ? 'on' : '') + '">' + IC[icon] + '<span>' + label + '</span>' + (extra || '') + '</button>';
+  const b = (v, label, icon, extra) => btn(v, label, icon, S.view === v || (v === 'list' && S.view === 'detail'), extra);
   if (S.auth.role === 'warranty') {
-    nav.innerHTML = '<button data-act="nav" data-v="wlist" class="' + (S.view === 'wlist' || S.view === 'detail' || S.view === 'wnew' ? 'on' : '') + '">Garantija</button>' +
-      b('queue', 'Siuntimas', n ? '<span class="n">' + n + '</span>' : '');
+    nav.innerHTML = btn('wlist', 'Garantija', 'shield', S.view === 'wlist' || S.view === 'detail' || S.view === 'wnew') +
+      b('queue', 'Siuntimas', 'send', q);
     return;
   }
   if (S.auth.role === 'driver') {
-    nav.innerHTML = b('new', 'Paimti') + b('list', 'Mano paėmimai') + b('queue', 'Siuntimas', n ? '<span class="n">' + n + '</span>' : '');
+    nav.innerHTML = b('new', 'Paimti', 'truck') + b('list', 'Mano paėmimai', 'hist') + b('queue', 'Siuntimas', 'send', q);
     return;
   }
-  nav.innerHTML = (S.auth.role === 'manager' ? b('dash', 'Suvestinė') : '') +
-    b('list', 'Sąrašas') +
-    (S.auth.role === 'manager' ? '<button data-act="nav" data-v="wlist" class="' + (S.view === 'wlist' || S.view === 'wview' ? 'on' : '') + '">Garantijos</button>' : '') +
-    (S.data && S.data.intake && S.auth.role !== 'manager' ? b('new', 'Nauja') : '') +
-    b('queue', 'Siuntimas', n ? '<span class="n">' + n + '</span>' : '');
+  nav.innerHTML = (S.auth.role === 'manager' ? b('dash', 'Suvestinė', 'dash') : '') +
+    b('list', 'Sąrašas', 'list') +
+    (S.auth.role === 'manager' ? btn('wlist', 'Garantijos', 'shield', S.view === 'wlist' || S.view === 'wview') : '') +
+    (S.data && S.data.intake && S.auth.role !== 'manager' ? b('new', 'Nauja', 'plus') : '') +
+    b('queue', 'Siuntimas', 'send', q);
 }
 
 function render() {
@@ -214,13 +250,32 @@ function refreshUi() {
   if (S.view === 'queue') renderQueue();
 }
 
+/* Prisijungimas: logotipas ir PIN klaviatūra (veikia ir kompiuterio klaviatūra) */
 function renderLogin() {
-  $('#app').innerHTML = '<div class="card"><label>PIN kodas</label>' +
-    '<input id="pin" type="password" inputmode="numeric" autocomplete="off" placeholder="Įveskite PIN">' +
-    '<button data-act="login">Prisijungti</button></div>';
-  const p = $('#pin');
-  p.addEventListener('keydown', e => { if (e.key === 'Enter') login(p.value); });
+  S.pinBuf = '';
+  const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'C', '0', '⌫'];
+  $('#app').innerHTML = '<div class="login">' +
+    '<img class="biglogo" src="' + esc(CFG.LOGO || 'logo.svg') + '" alt="Kelmės Technika" onerror="this.style.display=\'none\'">' +
+    '<div class="yl"></div><div class="lt">' + esc(CFG.TITLE || 'Servisas') + ' · įveskite PIN kodą</div>' +
+    '<div class="pdots" id="pdots"></div>' +
+    '<div class="keys">' + keys.map(k => '<button type="button" data-act="pk" data-k="' + k + '"' +
+      (k === 'C' ? ' class="kx" aria-label="Išvalyti"' : k === '⌫' ? ' class="kx" aria-label="Ištrinti"' : '') + '>' + k + '</button>').join('') + '</div>' +
+    '<button class="go" data-act="login">Prisijungti</button></div>';
+  paintDots();
 }
+function paintDots() {
+  const d = $('#pdots');
+  if (!d) return;
+  const n = S.pinBuf.length;
+  d.innerHTML = new Array(Math.max(4, n)).fill(0).map((x, i) => '<span' + (i < n ? ' class="on"' : '') + '></span>').join('');
+}
+function pinKey(k) {
+  if (k === 'C') S.pinBuf = '';
+  else if (k === '⌫' || k === 'Backspace') S.pinBuf = S.pinBuf.slice(0, -1);
+  else if (k.length === 1 && /[0-9A-Za-z]/.test(k) && S.pinBuf.length < 16) S.pinBuf += k;
+  paintDots();
+}
+function pinReset() { S.pinBuf = ''; paintDots(); }
 
 /* ---------- Sąrašas ---------- */
 const scope = () => lsGet('scope') || 'mine';
@@ -895,7 +950,7 @@ function renderDash() {
   const upd = d.ts ? pad(new Date(d.ts).getHours()) + ':' + pad(new Date(d.ts).getMinutes()) : '';
 
   $('#app').innerHTML =
-    '<div class="dashhead"><div><div class="nr">Suvestinė · ' + esc(d.menuo.pavadinimas) + '</div><div class="muted">Atnaujinta ' + upd + ' · palyginta su praėjusiu mėnesiu</div></div>' +
+    '<div class="dashhead"><div><div class="nr">' + esc(d.menuo.pavadinimas) + '</div><div class="muted">Atnaujinta ' + upd + ' · palyginta su praėjusiu mėnesiu</div></div>' +
     '<button class="small sec" data-act="dashrefresh">Atnaujinti</button></div>' +
     '<div class="tiles">' +
       tile('Apyvarta (su PVM)', eur(rev), delta(rev, prevRev, true)) +
@@ -1019,7 +1074,8 @@ document.addEventListener('click', async ev => {
   const el = ev.target.closest('[data-act]');
   if (!el) return;
   const act = el.getAttribute('data-act');
-  if (act === 'login') return login($('#pin').value);
+  if (act === 'pk') return pinKey(el.getAttribute('data-k'));
+  if (act === 'login') return login(S.pinBuf);
   if (act === 'nav') { go(el.getAttribute('data-v')); if (S.view === 'dash') loadDash(false); if (S.view === 'wlist' && S.auth.role === 'manager') loadW(false); return; }
   if (act === 'wview') return go('wview', el.getAttribute('data-k'));
   if (act === 'open') return go('detail', el.getAttribute('data-k'));
@@ -1056,6 +1112,13 @@ document.addEventListener('click', async ev => {
   }
 });
 
+/* PIN įvedimas kompiuterio klaviatūra */
+document.addEventListener('keydown', ev => {
+  if (S.auth || S.view !== 'login' || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+  if (ev.key === 'Enter') { ev.preventDefault(); login(S.pinBuf); return; }
+  if (ev.key === 'Backspace' || (ev.key.length === 1 && /[0-9A-Za-z]/.test(ev.key))) { ev.preventDefault(); pinKey(ev.key); }
+});
+
 document.addEventListener('input', ev => {
   if (ev.target.id === 'q' && S.view === 'wlist') { S.q = ev.target.value; renderWList(); return; }
   if (S.view === 'new' && ev.target.getAttribute) {
@@ -1082,12 +1145,11 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 
 /* ---------- Paleidimas ---------- */
 async function init() {
-  if (CFG.COLOR) {
-    document.documentElement.style.setProperty('--hdr', CFG.COLOR);
-    document.documentElement.style.setProperty('--acc', CFG.COLOR);
-  }
-  if (CFG.TITLE) { $('#title').textContent = CFG.TITLE; document.title = CFG.TITLE; }
-  if (CFG.LOGO) { const l = $('#logo'); l.src = CFG.LOGO; l.classList.remove('hidden'); }
+  // Spalvos – faile app.css (Kelmės Technikos žydra ir geltona). config.js COLOR nebenaudojama.
+  if (CFG.TITLE) document.title = CFG.TITLE;
+  const l = $('#logo');
+  if (CFG.LOGO) l.src = CFG.LOGO;
+  l.addEventListener('error', () => l.classList.add('hidden'));
 
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 

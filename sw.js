@@ -1,9 +1,12 @@
 /* Service worker: programėlės failai pasiekiami ir be interneto. */
-const CACHE = 'servisas-v19';
+const CACHE = 'servisas-v20';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
+const EXTRA = ['logo.svg'];   // jei failo dar nėra GitHub, programėlė vis tiek įsidiegia
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE)
+    .then(c => c.addAll(SHELL).then(() => Promise.all(EXTRA.map(u => c.add(u).catch(() => {})))))
+    .then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
