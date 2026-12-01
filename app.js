@@ -186,7 +186,8 @@ function paintNav() {
   }
   nav.innerHTML = (S.auth.role === 'manager' ? b('dash', 'Suvestinė') : '') +
     b('list', 'Sąrašas') +
-    (S.data && S.data.intake ? b('new', 'Nauja') : '') +
+    (S.auth.role === 'manager' ? '<button data-act="nav" data-v="wlist" class="' + (S.view === 'wlist' || S.view === 'wview' ? 'on' : '') + '">Garantijos</button>' : '') +
+    (S.data && S.data.intake && S.auth.role !== 'manager' ? b('new', 'Nauja') : '') +
     b('queue', 'Siuntimas', n ? '<span class="n">' + n + '</span>' : '');
 }
 
@@ -201,6 +202,7 @@ function render() {
   if (S.view === 'queue') return renderQueue();
   if (S.view === 'dash') return renderDash();
   if (S.view === 'wlist') return renderWList();
+  if (S.view === 'wview') return renderWView();
   if (S.view === 'wnew') return renderWNew();
 }
 
@@ -264,7 +266,8 @@ function renderList() {
       chip(it.statusas) + '</div>' +
       '<div class="dev">' + esc(it.irenginys) + '</div>' +
       (it.serija ? '<div class="muted">' + esc(it.serija) + '</div>' : '') +
-      '<div class="muted">' + (it.meistras ? 'Meistras: ' + esc(it.meistras) : 'Nepriskirta') + '</div></div>';
+      '<div class="muted">' + (it.meistras ? 'Meistras: ' + esc(it.meistras) : 'Nepriskirta') +
+        (it.ankstesni && it.ankstesni.length ? ' · <span class="rep">↺ ' + (it.ankstesni.length + 1) + '-as kartas</span>' : '') + '</div></div>';
   });
   const ts = S.data.ts ? ' · atnaujinta ' + pad(new Date(S.data.ts).getHours()) + ':' + pad(new Date(S.data.ts).getMinutes()) : '';
   $('#count').textContent = 'Rasta: ' + n + ' iš ' + items.length + ts;
@@ -272,6 +275,21 @@ function renderList() {
 }
 
 /* ---------- Detalė ---------- */
+/** Ankstesni tos pačios technikos remontai (atpažinta pagal serijos Nr. arba telefoną + modelį). */
+function prevRepairs(it) {
+  const a = it.ankstesni || [];
+  if (!a.length) return '';
+  return '<div class="prev"><div class="prevh">↺ Grįžusi technika – ankstesni remontai (' + a.length + ')</div>' +
+    a.map(p => {
+      const open = S.data.items.some(x => x.nr === p.nr);
+      return '<div class="previ' + (open ? ' tap" data-act="open" data-k="' + esc(p.nr) + '"' : '"') + '>' +
+        '<b>' + esc(p.nr) + '</b> · priimta ' + esc(p.data || '–') + (p.atlikta ? ' · atlikta ' + esc(p.atlikta) : '') +
+        ' · ' + esc(p.statusas || '') + (p.meistras ? ' · ' + esc(p.meistras) : '') + (p.garantija ? ' · garantinis: ' + esc(p.garantija) : '') +
+        (p.gedimas ? '<div>Gedimas: ' + esc(p.gedimas) + '</div>' : '') +
+        (p.komentarai ? '<div class="muted pre">' + esc(p.komentarai) + '</div>' : '') + '</div>';
+    }).join('') + '</div>';
+}
+
 const money = v => (v === '' || v == null ? '' : String(v).replace('.', ','));
 const moneyNum = v => { const t = String(v || '').replace(/[€\s]/g, '').replace(',', '.'); return t === '' ? null : Number(t); };
 const findItem = k => S.data.items.find(it => it.nr === k || it.tmpId === k);
@@ -310,6 +328,7 @@ function renderDetail() {
       '<div class="muted">' + (it.meistras ? 'Meistras: ' + esc(it.meistras) : 'Meistras nepriskirtas') + '</div>' +
       (it.aprasymas ? '<div class="pre"><b>Gedimas:</b> ' + esc(it.aprasymas) + '</div>' : '') +
       (it.komentarai ? '<div class="pre"><b>Komentarai:</b>\n' + esc(it.komentarai) + '</div>' : '') +
+      prevRepairs(it) +
     '</div>' +
     (S.data.me
       ? '<div class="muted">Rašo: <b>' + esc(S.data.me) + '</b></div><input id="mech" type="hidden" value="' + esc(S.data.me) + '">'
@@ -619,14 +638,56 @@ const wStage = () => { const v = lsGet('wstage'); return W_STAGES.indexOf(v) >= 
 const wCls = st => (st === W_STAGES[0] ? 'q' : st === W_STAGES[1] ? 'p' : st === W_PARTS ? 'w' : 'h');
 const daysSince = d => { if (!d) return null; const t = new Date(d + 'T00:00:00'); return isNaN(t) ? null : Math.floor((Date.now() - t) / 86400000); };
 
+/* ---------- Vadovui: garantinės pretenzijos (tik peržiūra) ---------- */
+async function loadW(force) {
+  if (!S.wdata) S.wdata = await kvGet('wdata');
+  if (S.view === 'wlist') renderWList();
+  if (!navigator.onLine) return;
+  if (!force && S.wdata && Date.now() - (S.wdata.ts || 0) < 60000) return;
+  try {
+    const j = await post({ pin: S.auth.pin, action: 'wlist' });
+    if (!j.ok) throw new Error(j.error || 'Klaida');
+    j.ts = Date.now();
+    S.wdata = j;
+    await kvSet('wdata', j);
+    if (S.view === 'wlist') renderWList();
+    if (force) toast('Atnaujinta.');
+  } catch (e) {
+    if (S.view === 'wlist') toast('Pretenzijų atnaujinti nepavyko: ' + (e.message || e), 'err');
+  }
+}
+
+function renderWView() {
+  const it = ((S.wdata && S.wdata.items) || []).find(x => x.nr === S.cur);
+  if (!it) return go('wlist');
+  const row = (l, v) => v ? '<div class="muted">' + l + ': <b>' + esc(v) + '</b></div>' : '';
+  $('#app').innerHTML =
+    '<div class="card s-' + wCls(it.gStage) + '">' +
+      '<div class="top"><div class="nr">' + esc(it.nr) + ' · ' + esc(it.klientas) + '</div><span class="chip c-' + wCls(it.gStage) + '">' + esc(it.gStage) + '</span></div>' +
+      '<div class="dev">' + esc(it.irenginys) + '</div>' +
+      (it.serija ? '<div class="muted">Serija / IMEI: ' + esc(it.serija) + '</div>' : '') +
+      (it.telefonas ? '<div class="muted">Tel.: <a href="tel:' + esc(it.telefonas.replace(/[^\d+]/g, '')) + '">' + esc(it.telefonas) + '</a></div>' : '') +
+      (it.saltinis === 'Be serviso'
+        ? '<div class="muted"><b>Be serviso</b> · įtraukta ' + esc(it.itraukta || '–') + '</div>'
+        : '<div class="muted">Priimta ' + esc(it.data || '–') + ' · suremontuota ' + esc(it.atlikta || '–') + (it.meistras ? ' · ' + esc(it.meistras) : '') + '</div>') +
+      row('Garantinio akto Nr.', it.gAct) + row('Pateikta tiekėjui', it.gDate) + row('Dalių kodas', it.gParts) +
+      (it.aprasymas ? '<div class="pre"><b>Gedimas:</b> ' + esc(it.aprasymas) + '</div>' : '') +
+      (it.komentarai ? '<div class="pre"><b>Meistro komentarai:</b>\n' + esc(it.komentarai) + '</div>' : '') +
+      (it.gNote ? '<div class="pre"><b>Pretenzijos istorija:</b>\n' + esc(it.gNote) + '</div>' : '') +
+    '</div>' +
+    '<div class="muted">Pretenzijas pildo garantijų atsakingas žmogus.</div>' +
+    '<button class="sec" data-act="nav" data-v="wlist">Atgal į sąrašą</button>';
+}
+
 function renderWList() {
   if (!S.data) return;
-  const items = S.data.items || [];
+  const mgr = S.auth.role === 'manager';
+  const items = (mgr ? (S.wdata && S.wdata.items) : S.data.items) || [];
   const cur = wStage();
   const cnt = st => items.filter(it => it.gStage === st).length;
   if (!$('#wl')) {
     $('#app').innerHTML =
-      '<button class="newbtn" data-act="nav" data-v="wnew">+ Nauja pretenzija (be serviso)</button>' +
+      (mgr ? '<div class="nr" style="margin:0 2px 8px">Garantinės pretenzijos</div>' : '<button class="newbtn" data-act="nav" data-v="wnew">+ Nauja pretenzija (be serviso)</button>') +
       '<div class="seg">' + W_STAGES.map(st => '<button class="segb" data-act="wstage" data-s="' + esc(st) + '">' +
         '<span class="sl">' + esc(st) + '</span><span class="cnt" data-c="' + esc(st) + '"></span></button>').join('') + '</div>' +
       '<div class="searchwrap"><input id="q" type="search" placeholder="Ieškoti: Nr., klientas, gamintojas, akto Nr..." value="' + esc(S.q) + '"></div>' +
@@ -653,15 +714,16 @@ function renderWList() {
       : 'Aktas <b>' + esc(it.gAct || '–') + '</b> · pateikta ' + esc(it.gDate || '–') +
         (cur === W_PARTS ? ' · dalys <b>' + esc(it.gParts || '–') + '</b>' : '') +
         (cur !== W_STAGES[3] && ds != null ? ' · ' + ds + ' d.' : '');
-    out += '<div class="card ' + (it.tmp ? 'tmp ' : 'tap ') + 's-' + wCls(it.gStage) + '"' + (it.tmp ? '' : ' data-act="open" data-k="' + esc(it.nr) + '"') + '>' +
+    out += '<div class="card ' + (it.tmp ? 'tmp ' : 'tap ') + 's-' + wCls(it.gStage) + '"' + (it.tmp ? '' : ' data-act="' + (mgr ? 'wview' : 'open') + '" data-k="' + esc(it.nr) + '"') + '>' +
       '<div class="top"><div class="nr">' + esc(it.nr) + ' · ' + esc(it.klientas) + '</div>' +
         (cur === W_STAGES[0] && ds != null && ds >= 7 ? '<span class="chip c-late">' + ds + ' d.</span>' : '<span class="chip c-' + wCls(it.gStage) + '">' + esc(it.gStage) + '</span>') + '</div>' +
       '<div class="dev">' + esc(it.irenginys) + '</div>' +
       '<div class="muted">' + info + (it.meistras ? ' · ' + esc(it.meistras) : '') + (it.saltinis === 'Be serviso' ? ' · <b>be serviso</b>' : '') + '</div></div>';
   });
-  const ts = S.data.ts ? ' · atnaujinta ' + pad(new Date(S.data.ts).getHours()) + ':' + pad(new Date(S.data.ts).getMinutes()) : '';
+  const src = mgr ? S.wdata : S.data;
+  const ts = src && src.ts ? ' · atnaujinta ' + pad(new Date(src.ts).getHours()) + ':' + pad(new Date(src.ts).getMinutes()) : '';
   $('#count').textContent = 'Rasta: ' + n + ts;
-  $('#wl').innerHTML = out || '<p class="muted">Šioje dalyje darbų nėra.</p>';
+  $('#wl').innerHTML = out || (mgr && !S.wdata ? '<p class="muted">Kraunama... Pirmą kartą reikia interneto.</p>' : '<p class="muted">Šioje dalyje darbų nėra.</p>');
 }
 
 function renderWDetail(it) {
@@ -829,7 +891,7 @@ function renderDash() {
   };
 
   const dem = d.demesio, r = d.ribos;
-  const totalAtt = new Set([].concat(dem.veluoja, dem.neatsiimta, dem.truksta, dem.eileje, dem.daliu, (d.pretenzijos && d.pretenzijos.velu) || []).map(x => x.nr)).size;
+  const totalAtt = new Set([].concat(dem.veluoja, dem.neatsiimta, dem.truksta, dem.eileje, dem.daliu, dem.grizo || [], (d.pretenzijos && d.pretenzijos.velu) || []).map(x => x.nr)).size;
   const upd = d.ts ? pad(new Date(d.ts).getHours()) + ':' + pad(new Date(d.ts).getMinutes()) : '';
 
   $('#app').innerHTML =
@@ -851,6 +913,7 @@ function renderDash() {
     list('Ilgai laukia dalių', dem.daliu, 'laukia', 'Dalių laukiama ilgiau nei ' + r.PARTS_DAYS + ' d.') +
     list('Vėluojantys darbai', dem.veluoja, 'nuo priėmimo', 'Nebaigta ilgiau nei ' + r.LATE_DAYS + ' d. nuo priėmimo (be jau išvardintų eilėje ar laukiančių dalių).') +
     (d.pretenzijos && d.pretenzijos.velu ? list('Neužpildytos garantinės pretenzijos', d.pretenzijos.velu, 'laukia', 'Garantinis remontas atliktas, bet pretenzija tiekėjui neužpildyta ' + 7 + ' d. ar ilgiau.') : '') +
+    (dem.grizo ? list('Grįžusi technika', dem.grizo, 'po', 'Ta pati technika jau buvo remontuota (pagal serijos Nr. arba telefoną ir modelį). Dienos – nuo ankstesnio remonto.') : '') +
     list('Atlikti be kainos ar garantijos žymos', dem.truksta, 'prieš', 'Per paskutines ' + r.CHECK_DAYS + ' d. atlikti darbai, kuriuos reikia sutvarkyti.') +
 
     (d.pretenzijos && d.pretenzijos.kiekiai ? '<h2 class="sect">Garantinės pretenzijos</h2><div class="card"><div class="split">' +
@@ -957,7 +1020,8 @@ document.addEventListener('click', async ev => {
   if (!el) return;
   const act = el.getAttribute('data-act');
   if (act === 'login') return login($('#pin').value);
-  if (act === 'nav') { go(el.getAttribute('data-v')); if (S.view === 'dash') loadDash(false); return; }
+  if (act === 'nav') { go(el.getAttribute('data-v')); if (S.view === 'dash') loadDash(false); if (S.view === 'wlist' && S.auth.role === 'manager') loadW(false); return; }
+  if (act === 'wview') return go('wview', el.getAttribute('data-k'));
   if (act === 'open') return go('detail', el.getAttribute('data-k'));
   if (act === 'dashrefresh') return loadDash(true);
   if (act === 'wstage') { lsSet('wstage', el.getAttribute('data-s')); return renderWList(); }
@@ -973,6 +1037,7 @@ document.addEventListener('click', async ev => {
     return paintPhotos();
   }
   if (act === 'sigclear') { if (S.sigClear) S.sigClear(); return; }
+  if (act === 'sync' && S.view === 'wlist' && S.auth.role === 'manager') return loadW(true);
   if (act === 'sync') { S.err = ''; await sync(); if (!S.err) toast('Sinchronizuota.'); else toast(S.err, 'err'); return; }
   if (act === 'rm') {
     if (!confirm('Pašalinti šį neišsiųstą įrašą? Jo duomenys bus prarasti.')) return;
