@@ -115,3 +115,10 @@ textarea.short{min-height:70px}
 .thumb{position:relative;width:72px;height:72px;border-radius:10px;overflow:hidden;border:1px solid var(--line)}
 .thumb img{width:100%;height:100%;object-fit:cover;display:block}
 .thumb button{position:absolute;top:2px;right:2px;width:24px;height:24px;margin:0;padding:0;border-radius:50%;background:rgba(0,0,0,.65);color:#fff;font-size:16px;line-height:24px}
+.rep{color:#b45309;font-weight:700}
+@media (prefers-color-scheme:dark){.rep{color:#fbbf24}}
+.prev{margin-top:10px;padding:8px 10px;border:1px solid #f0b429;border-radius:10px;background:rgba(240,180,41,.08)}
+.prevh{font-weight:700;margin-bottom:4px}
+.previ{font-size:14px;padding:6px 0;border-top:1px dashed var(--line)}
+.previ:first-of-type{border-top:0}
+.previ.tap{cursor:pointer}
